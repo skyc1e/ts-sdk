@@ -1,11 +1,15 @@
 import { ApiKeySchema } from '@polymarket/bindings';
 import type { ApiKeyCreds } from '@polymarket/bindings/clob';
 import { WalletType } from '@polymarket/bindings/gamma';
-import { type EvmAddress, expectEvmAddress } from '@polymarket/types';
+import {
+  type EvmAddress,
+  expectEvmAddress,
+  expectEvmSignature,
+} from '@polymarket/types';
 import { HttpResponse, http } from 'msw';
 import { setupServer } from 'msw/node';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
-import { BaseSecureClient } from './clients';
+import { BaseSecureClient, createSecureClient } from './clients';
 import { walletActions } from './decorators/wallet';
 import { production } from './environments';
 import type { ApiKeyAuthorization, Signer } from './types';
@@ -17,6 +21,7 @@ import {
 
 const rpcRoot = 'http://localhost:4014';
 const relayerRoot = 'http://localhost:4015';
+const clobRoot = 'http://localhost:4016';
 const server = setupServer();
 const signerAddress = expectEvmAddress(
   '0x0000000000000000000000000000000000000001',
@@ -24,6 +29,7 @@ const signerAddress = expectEvmAddress(
 
 const environment = {
   ...production,
+  clob: clobRoot,
   relayer: relayerRoot,
   rpc: rpcRoot,
 };
@@ -130,6 +136,40 @@ describe('secure client gasless wallet setup', () => {
       message: 'JSON-RPC eth_call failed: upstream unavailable',
       name: 'RequestRejectedError',
     });
+  });
+
+  it('accepts an explicit zero authentication nonce', async () => {
+    let signedNonce: unknown;
+    let headerNonce: string | null = null;
+    const signature = expectEvmSignature(`0x${'11'.repeat(65)}`);
+    const nonceSigner: Signer = {
+      ...signer,
+      signTypedData(payload) {
+        signedNonce = payload.message.nonce;
+        return Promise.resolve(signature);
+      },
+    };
+    server.use(
+      http.post(`${clobRoot}/auth/api-key`, ({ request }) => {
+        headerNonce = request.headers.get('POLY_NONCE');
+        return HttpResponse.json({
+          apiKey: credentials.key,
+          passphrase: credentials.passphrase,
+          secret: credentials.secret,
+        });
+      }),
+    );
+
+    const client = await createSecureClient({
+      environment,
+      nonce: 0,
+      signer: nonceSigner,
+      wallet: signerAddress,
+    });
+
+    expect(signedNonce).toBe(0);
+    expect(headerNonce).toBe('0');
+    expect(client.credentials).toEqual(credentials);
   });
 });
 
